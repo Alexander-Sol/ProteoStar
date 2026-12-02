@@ -9,6 +9,9 @@ import {
   CHARGE_MODEL_DESCRIPTION,
   cleanSequence,
   predictMeanCharge,
+  predictRetentionTime,
+  RT_MODEL,
+  RT_MODEL_DESCRIPTION,
   fullSequence,
   invalidResidues,
   modsFor,
@@ -65,6 +68,8 @@ export function AddProteoformDialog({
   const [modChoice, setModChoice] = useState(0);
   const [abundance, setAbundance] = useState(template.abundance);
   const [rt, setRt] = useState(Number(defaultRt.toFixed(2)));
+  // What set the retention time, when the sequence model did.
+  const [rtHint, setRtHint] = useState<string | null>(null);
   const [rtSigma, setRtSigma] = useState(template.sigma);
   // Null follows the mass; set once the user moves it.
   const [meanCharge, setMeanCharge] = useState<number | null>(null);
@@ -323,14 +328,36 @@ export function AddProteoformDialog({
                 Predict charge from sequence
               </SmallButton>
             </div>
-            <NumberField
-              label="Retention time (min)"
-              hint="elution apex"
-              value={rt}
-              step={0.01}
-              slider={{ min: rtMin, max: rtMax }}
-              onChange={setRt}
-            />
+            <div>
+              <NumberField
+                label="Retention time (min)"
+                hint={rtHint ?? "elution apex"}
+                value={rt}
+                step={0.01}
+                slider={{ min: rtMin, max: rtMax }}
+                onChange={(v) => {
+                  setRt(v);
+                  setRtHint(null);
+                }}
+              />
+              <SmallButton
+                onClick={() => {
+                  if (mass === null) return;
+                  const predicted = predictRetentionTime(sequence, mass);
+                  const placed = Math.min(rtMax, Math.max(rtMin, predicted));
+                  setRt(Number(placed.toFixed(2)));
+                  const sd = RT_MODEL.residualSdMin.toFixed(1);
+                  setRtHint(
+                    placed === predicted
+                      ? `predicted ${predicted.toFixed(1)} ± ${sd}`
+                      : `predicted ${predicted.toFixed(1)} ± ${sd}, outside this run's ${rtMin.toFixed(0)}–${rtMax.toFixed(0)} min`
+                  );
+                }}
+                title={RT_MODEL_DESCRIPTION}
+              >
+                Predict RT from sequence
+              </SmallButton>
+            </div>
             <NumberField
               label="RT σ (min)"
               hint="Chromatographic Peak Width"

@@ -5,6 +5,7 @@ import {
   cleanSequence,
   fullSequence,
   predictMeanCharge,
+  predictRetentionTime,
   invalidResidues,
   modsFor,
   monoisotopicMass
@@ -47,6 +48,13 @@ describe("predictMeanCharge", () => {
       6 * 0.012663575728241415;
     expect(predictMeanCharge(UBIQUITIN, m)).toBeCloseTo(expected, 10);
     expect(predictMeanCharge(UBIQUITIN, m)).toBeCloseTo(9.75, 1);
+  });
+});
+
+describe("predictRetentionTime", () => {
+  it("matches the composition + log mass fit", () => {
+    // The fitting script's own prediction for ubiquitin.
+    expect(predictRetentionTime(UBIQUITIN, monoisotopicMass(UBIQUITIN, []))).toBeCloseTo(41.28, 2);
   });
 });
 
