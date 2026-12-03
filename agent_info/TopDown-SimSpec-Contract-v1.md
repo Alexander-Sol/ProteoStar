@@ -111,6 +111,16 @@ Implemented in Phase 0.1 (`SimNoise`/`SimNoiseFloor`/`SimSignalToNoise`/`SimNois
 `scanConditioned` per-scan floor and its per-bin density/level tables
 (`Noise/ScanNoiseConditions.cs`) — a later addition.
 
+**Rust-only optional field (2026-12-03): `floor.relativeFloor`.** `{ "reference": "tic" | "basePeak",
+"fraction": 5e-5 }`. Where `fraction × reference` (the scan's signal above the absolute floor:
+summed, or its brightest centroid) exceeds the absolute detection floor at the reference m/z,
+that scan's noise level is raised to meet it. The noise peaks and the signal cut-off rise
+together. This models AGC: in Jurkat fraction 7 the per-scan noise level goes as 1/injection time
+(slope −0.97, r −1.00) and sits at ~2.7e-5 of the real TIC. Absent means off, so older specs
+simulate unchanged. The C# `SimulationSpec` does not have it yet; a C# reader ignores it. The
+workbench's Orbitrap defaults turn it on at `tic` 5e-5. Measure fits with
+`cargo run -p sim-core --release --example compare_real -- <real.mzML> <spec> tic 5e-5`.
+
 ## 3. Field → C# source mapping, and the two gaps
 
 | Spec field | C# origin | Note |

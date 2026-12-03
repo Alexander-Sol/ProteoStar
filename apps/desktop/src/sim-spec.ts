@@ -69,7 +69,21 @@ export interface SimNoiseFloor {
   densityScale: number;
   levelDispersion: number;
   signalToNoise: SimSignalToNoise;
+  /** Each scan's noise level follows its own signal (AGC); absent = one level for every scan. */
+  relativeFloor?: SimRelativeFloor;
 }
+
+/**
+ * The detection floor never sits below `fraction` of the scan's signal `reference` (its summed
+ * signal, or its brightest signal peak); the scan's noise level is raised to meet it.
+ */
+export interface SimRelativeFloor {
+  reference: "tic" | "basePeak";
+  fraction: number;
+}
+
+/** The fit to Jurkat fraction 7 (40-50 min): floor at 5e-5 of each scan's simulated signal. */
+export const DEFAULT_RELATIVE_FLOOR: SimRelativeFloor = { reference: "tic", fraction: 5e-5 };
 
 /** S/N = threshold + Exp(meanExcess). */
 export interface SimSignalToNoise {
@@ -106,7 +120,10 @@ export interface SimRtProfile {
 
 export type SimChargeDistribution = { kind: "Gaussian"; muZ: number; sigmaZ: number };
 
-/** The measured Orbitrap floor + jitter defaults, enabled — mirrors `SimNoise::orbitrap_defaults`. */
+/**
+ * The measured Orbitrap floor + jitter defaults, enabled — mirrors `SimNoise::orbitrap_defaults`,
+ * plus the relative floor (off in the Rust default so older specs simulate unchanged).
+ */
 export function orbitrapNoiseDefaults(seed = 0): SimNoise {
   return {
     seed,
@@ -114,7 +131,8 @@ export function orbitrapNoiseDefaults(seed = 0): SimNoise {
       noiseLevelAtReferenceMz: 1120.0,
       densityScale: 1.0,
       levelDispersion: 0.25,
-      signalToNoise: { threshold: 1.94, meanExcess: 1.165 }
+      signalToNoise: { threshold: 1.94, meanExcess: 1.165 },
+      relativeFloor: { ...DEFAULT_RELATIVE_FLOOR }
     },
     jitter: {
       enabled: true,

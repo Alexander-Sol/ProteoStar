@@ -122,6 +122,45 @@ pub struct SimNoiseFloor {
     pub density_scale: f64,
     pub level_dispersion: f64,
     pub signal_to_noise: SimSignalToNoise,
+    /// Makes each scan's noise level follow that scan's signal; `None` (the default, and what
+    /// older specs without the field read as) keeps one absolute level for every scan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_floor: Option<SimRelativeFloor>,
+}
+
+/// A detection floor that never sits below `fraction` of the scan's `reference` intensity.
+///
+/// A real Orbitrap scan spans only ~2 orders of magnitude. AGC fills the trap to a fixed charge,
+/// so a busy scan's injection time is short and its noise level in intensity units is high: in
+/// Jurkat fraction 7 the per-scan noise level goes as 1/injection time (log–log slope −0.97) and
+/// sits at a near-constant 2.7e-5 of the scan's TIC. Where `fraction · reference` exceeds the
+/// absolute detection floor at the reference m/z, the scan's noise level is raised to meet it,
+/// lifting the noise peaks and the floor signal is cut at together.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimRelativeFloor {
+    pub reference: SimFloorReference,
+    pub fraction: f64,
+}
+
+/// What a relative floor is a fraction of: the scan's signal before noise is added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SimFloorReference {
+    /// The brightest signal centroid.
+    BasePeak,
+    /// The summed signal centroids.
+    Tic,
+}
+
+impl SimRelativeFloor {
+    /// The reference intensity of one scan's signal centroids.
+    pub fn reference_of(&self, intensities: &[f64]) -> f64 {
+        match self.reference {
+            SimFloorReference::BasePeak => intensities.iter().copied().fold(0.0, f64::max),
+            SimFloorReference::Tic => intensities.iter().sum(),
+        }
+    }
 }
 
 impl Default for SimNoiseFloor {
@@ -131,6 +170,7 @@ impl Default for SimNoiseFloor {
             density_scale: 1.0,
             level_dispersion: 0.25,
             signal_to_noise: SimSignalToNoise::default(),
+            relative_floor: None,
         }
     }
 }
@@ -285,6 +325,11 @@ impl SimSpec {
             }
             if !(f.level_dispersion >= 0.0 && f.level_dispersion.is_finite()) {
                 return invalid("level dispersion must be finite and non-negative".into());
+            }
+            if let Some(r) = f.relative_floor {
+                if !(r.fraction >= 0.0 && r.fraction < 1.0) {
+                    return invalid("relative floor fraction must be in [0, 1)".into());
+                }
             }
             let sn = f.signal_to_noise;
             if !(sn.threshold > 0.0 && sn.threshold.is_finite()) {

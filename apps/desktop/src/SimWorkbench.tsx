@@ -14,9 +14,11 @@ import type { CSSProperties, ReactNode } from "react";
 
 import type { DatasetProvider, Spectrum, TicPoint } from "./contract";
 import {
+  DEFAULT_RELATIVE_FLOOR,
   SIM_SCHEMA_VERSION,
   orbitrapNoiseDefaults,
   type SimNoise,
+  type SimRelativeFloor,
   type SimProteoform,
   type SimSpec
 } from "./sim-spec";
@@ -807,6 +809,7 @@ function NoiseEditor({
   const jitter = (edit: (j: SimNoise["jitter"]) => SimNoise["jitter"]) =>
     onChange((n) => ({ ...n, jitter: edit(n.jitter) }));
   const j = noise.jitter;
+  const rel = noise.floor.relativeFloor;
   return (
     <>
       <NumberField
@@ -825,6 +828,53 @@ function NoiseEditor({
         slider={{ min: 0, max: 5 }}
         onChange={(v) => floor((f) => ({ ...f, densityScale: v }))}
       />
+      <label
+        style={{ ...checkLabelStyle, marginTop: 8 }}
+        title="AGC: a busy scan fills the trap fast, so its noise is higher. Raises each scan's noise level to a fraction of its own signal."
+      >
+        <input
+          type="checkbox"
+          checked={rel !== undefined}
+          onChange={(e) =>
+            floor((f) => ({
+              ...f,
+              relativeFloor: e.target.checked ? { ...DEFAULT_RELATIVE_FLOOR } : undefined
+            }))
+          }
+        />
+        Floor follows each scan's signal
+      </label>
+      {rel ? (
+        <>
+          <label style={{ display: "block", marginTop: 4, fontSize: 12 }}>
+            Relative to{" "}
+            <select
+              value={rel.reference}
+              onChange={(e) => {
+                const reference = e.target.value as SimRelativeFloor["reference"];
+                floor((f) => ({
+                  ...f,
+                  // Each reference has its own scale: keep the fraction sensible on a switch.
+                  relativeFloor: { reference, fraction: reference === "tic" ? 5e-5 : 0.02 }
+                }));
+              }}
+            >
+              <option value="tic">summed signal (TIC)</option>
+              <option value="basePeak">base peak</option>
+            </select>
+          </label>
+          <NumberField
+            label="Floor fraction"
+            hint={rel.reference === "tic" ? "of the scan's summed signal" : "of the scan's base peak"}
+            value={rel.fraction}
+            decimals={6}
+            slider={{ min: 1e-6, max: 0.1, log: true }}
+            onChange={(fraction) =>
+              floor((f) => ({ ...f, relativeFloor: { ...(f.relativeFloor ?? rel), fraction } }))
+            }
+          />
+        </>
+      ) : null}
       <div style={{ marginTop: 6 }}>
         <SmallButton onClick={onReset} title="The measured Orbitrap floor and jitter">
           Orbitrap defaults

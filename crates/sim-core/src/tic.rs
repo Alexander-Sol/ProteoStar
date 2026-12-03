@@ -14,6 +14,12 @@
 //! Without noise, the floor is relative to the run's brightest centroid, which this takes as the
 //! brightest isolated-proteoform centroid. The noise floor's share is exact: the same seeded draws
 //! the full pipeline makes, summed.
+//!
+//! A relative floor (`SimRelativeFloor`) raises each scan's noise level, and so its floor and
+//! noise share, by a factor computed from isolated proteoforms. With a TIC reference that is
+//! within a few percent (crowded scans read a little low). With a base-peak reference it can be
+//! far off: where co-eluting proteoforms stack into one centroid, the full pipeline's base peak
+//! is their sum while this sees only the tallest of them.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,7 +30,7 @@ use serde::Serialize;
 use crate::centroider::{Centroids, Parallelism, ProfileCentroider};
 use crate::model::{EmgProfile, PeakWidthModel, ProteoformModel};
 use crate::noise::{relative_noise_level_at, stream_for_scan, NoiseFloorModel, NOISE_STREAM};
-use crate::spec::{SimNoise, SimReduction, SimSpec};
+use crate::spec::{SimFloorReference, SimNoise, SimReduction, SimSpec};
 use crate::{signal_models, SimError};
 
 /// A selected proteoform's XIC covers its centroids at least this fraction of its tallest: the
@@ -197,13 +203,17 @@ impl TicModel {
     /// The TIC per scan, and the XIC of proteoform `selected` (an index into `proteoforms`).
     pub fn trace(&self, selected: Option<usize>) -> RunTic {
         let n = self.spec.scan_times.len();
-        let scale = self.floor_scale();
+        let base_scale = self.floor_scale();
+        let factors = self.relative_floor_factors(base_scale);
+        let scales: Vec<f64> = factors.iter().map(|f| base_scale * f).collect();
         let mut signal = vec![0.0; n];
         for s in &self.species {
-            for (total, &w) in signal.iter_mut().zip(s.weights.iter()) {
+            for ((total, &w), &scale) in signal.iter_mut().zip(s.weights.iter()).zip(&scales) {
                 *total += s.envelope.survival.intensity(w, scale);
             }
         }
+        // A raised noise level scales every noise peak of the scan by the same factor.
+        let noise = self.noise_tic.iter().zip(&factors).map(|(t, f)| t * f).collect();
 
         // Background species follow the proteoforms in `species`; only a proteoform is selectable.
         let selected = selected.filter(|&i| i < self.spec.proteoforms.len()).map(|i| {
@@ -212,12 +222,43 @@ impl TicModel {
             let keep = |k: usize| e.unit.intensity[k] >= XIC_TARGET_FRACTION * e.tallest;
             let targets = Survival::new(&e.unit, self.layout.shape, keep);
             ProteoformXic {
-                intensity: s.weights.iter().map(|&w| targets.intensity(w, scale)).collect(),
+                intensity: s
+                    .weights
+                    .iter()
+                    .zip(&scales)
+                    .map(|(&w, &scale)| targets.intensity(w, scale))
+                    .collect(),
                 target_mzs: (0..e.unit.mz.len()).filter(|&k| keep(k)).map(|k| e.unit.mz[k]).collect(),
             }
         });
 
-        RunTic { signal, noise: self.noise_tic.clone(), selected }
+        RunTic { signal, noise, selected }
+    }
+
+    /// Per scan, the factor its noise level is raised by under the spec's relative floor (all 1
+    /// without one). As in the full pipeline, the reference is the signal the absolute floor
+    /// reports, here taken per isolated proteoform.
+    fn relative_floor_factors(&self, base_scale: f64) -> Vec<f64> {
+        let n = self.spec.scan_times.len();
+        let Some((model, r)) = self
+            .spec
+            .noise
+            .as_ref()
+            .and_then(|nz| nz.floor.relative_floor.map(|r| (NoiseFloorModel::from(&nz.floor), r)))
+        else {
+            return vec![1.0; n];
+        };
+        let mut reference = vec![0.0f64; n];
+        for s in &self.species {
+            let e = &s.envelope;
+            for (acc, &w) in reference.iter_mut().zip(s.weights.iter()) {
+                match r.reference {
+                    SimFloorReference::Tic => *acc += e.survival.intensity(w, base_scale),
+                    SimFloorReference::BasePeak => *acc = acc.max(w * e.tallest),
+                }
+            }
+        }
+        reference.iter().map(|&x| model.relative_floor_factor(r.fraction, x)).collect()
     }
 
     /// The `scale` of the floor's `scale · shape`.

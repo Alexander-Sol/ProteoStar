@@ -218,6 +218,21 @@ impl NoiseFloorModel {
         self.sn_threshold * self.noise_level_at(mz)
     }
 
+    /// This model with its noise level multiplied by `factor` (every noise intensity and the
+    /// detection floor scale with it; peak density does not).
+    pub fn scaled(&self, factor: f64) -> Self {
+        Self { noise_level_at_reference_mz: self.noise_level_at_reference_mz * factor, ..self.clone() }
+    }
+
+    /// The factor ≥ 1 that lifts the detection floor at the reference m/z to
+    /// `fraction · reference` (see [`crate::spec::SimRelativeFloor`]); 1 when that is already below the
+    /// absolute floor.
+    pub fn relative_floor_factor(&self, fraction: f64, reference: f64) -> f64 {
+        let target = fraction * reference;
+        let scale = self.detection_floor_scale();
+        if target > scale && scale > 0.0 { target / scale } else { 1.0 }
+    }
+
     /// The lowest [`Self::detection_floor_at`] anywhere in m/z.
     pub fn min_detection_floor(&self) -> f64 {
         let min_relative = RELATIVE_NOISE_LEVEL_PER_BIN.iter().copied().fold(f64::INFINITY, f64::min);

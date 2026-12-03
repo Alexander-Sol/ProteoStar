@@ -41,7 +41,7 @@ use rayon::prelude::*;
 use crate::centroider::{Centroids, EnvelopeLayout, Parallelism, ProfileCentroider, ScanMax};
 use crate::model::{PeakWidthModel, ProteoformModel};
 use crate::noise::{NoiseFloorModel, PeakJitterModel};
-use crate::spec::{SimReduction, SimSpec};
+use crate::spec::{SimReduction, SimRelativeFloor, SimSpec};
 
 #[derive(Debug)]
 pub enum SimError {
@@ -85,6 +85,7 @@ pub fn simulate_run(spec: &SimSpec) -> Result<Vec<Scan>, SimError> {
 struct NoiseConfig {
     seed: u64,
     floor: NoiseFloorModel,
+    relative_floor: Option<SimRelativeFloor>,
     jitter: Option<PeakJitterModel>,
 }
 
@@ -93,6 +94,7 @@ impl NoiseConfig {
         spec.noise.as_ref().map(|n| Self {
             seed: n.seed as u64,
             floor: NoiseFloorModel::from(&n.floor),
+            relative_floor: n.floor.relative_floor,
             jitter: PeakJitterModel::from_spec(&n.jitter),
         })
     }
@@ -298,14 +300,32 @@ impl Simulator {
         let spectrum = match (&self.noise, floor) {
             // Noise switches reduction to the noise model's own detection limit, so signal and
             // noise are thresholded under one rule.
-            (Some(n), _) => noise::inject_scan(
-                &threshold(signal, |mz| n.floor.detection_floor_at(mz)),
-                scan_index,
-                n.seed,
-                &n.floor,
-                n.jitter.as_ref(),
-                &self.centroider.width(),
-            ),
+            // The relative floor only ever raises the noise level, so the absolute minimum
+            // floor centroiding pruned against stays a valid lower bound.
+            (Some(n), _) => {
+                // The reference is the signal as the absolute floor would report it.
+                let floor = match n.relative_floor {
+                    Some(r) => {
+                        let detected: Vec<f64> = signal
+                            .mz
+                            .iter()
+                            .zip(&signal.intensity)
+                            .filter(|&(&mz, &y)| !(y < n.floor.detection_floor_at(mz)))
+                            .map(|(_, &y)| y)
+                            .collect();
+                        n.floor.scaled(n.floor.relative_floor_factor(r.fraction, r.reference_of(&detected)))
+                    }
+                    None => n.floor.clone(),
+                };
+                noise::inject_scan(
+                    &threshold(signal, |mz| floor.detection_floor_at(mz)),
+                    scan_index,
+                    n.seed,
+                    &floor,
+                    n.jitter.as_ref(),
+                    &self.centroider.width(),
+                )
+            }
             (None, ReductionFloor::Flat(floor)) => threshold(signal, |_| floor),
             (None, ReductionFloor::Noise(_)) => unreachable!("a noise floor implies noise"),
         };
