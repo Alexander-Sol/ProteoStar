@@ -9,7 +9,7 @@ use std::f64::consts::PI;
 
 use crate::centroider::Centroids;
 use crate::model::PeakWidthModel;
-use crate::spec::{SimNoiseFloor, SimNoiseJitter};
+use crate::spec::{SimInstrument, SimMzRange, SimNoiseFloor, SimNoiseJitter, SimRelativeFloor};
 
 #[inline]
 fn splitmix64(mut z: u64) -> u64 {
@@ -162,6 +162,9 @@ pub struct NoiseFloorModel {
     level_dispersion: f64,
     sn_threshold: f64,
     sn_mean_excess: f64,
+    /// Noise peaks outside the scan window are drawn (so the random stream is the same with or
+    /// without a window) but not reported.
+    mz_window: Option<SimMzRange>,
 }
 
 impl From<&SimNoiseFloor> for NoiseFloorModel {
@@ -172,7 +175,20 @@ impl From<&SimNoiseFloor> for NoiseFloorModel {
             level_dispersion: f.level_dispersion,
             sn_threshold: f.signal_to_noise.threshold,
             sn_mean_excess: f.signal_to_noise.mean_excess,
+            mz_window: None,
         }
+    }
+}
+
+impl NoiseFloorModel {
+    /// The noise floor of `noise`, limited to the scan window of `instrument`.
+    pub fn for_spec(noise: &SimNoiseFloor, instrument: &SimInstrument) -> Self {
+        Self { mz_window: instrument.mz_range, ..Self::from(noise) }
+    }
+
+    #[inline]
+    fn in_window(&self, mz: f64) -> bool {
+        self.mz_window.map_or(true, |w| w.contains(mz))
     }
 }
 
@@ -206,7 +222,10 @@ impl NoiseFloorModel {
                 if self.level_dispersion > 0.0 {
                     level *= (self.level_dispersion * rng.normal()).exp();
                 }
-                tic += level * (self.sn_threshold + self.sn_mean_excess * rng.exp1());
+                let y = level * (self.sn_threshold + self.sn_mean_excess * rng.exp1());
+                if self.in_window(mz) {
+                    tic += y;
+                }
             }
         }
         tic
@@ -219,13 +238,28 @@ impl NoiseFloorModel {
     }
 
     /// This model with its noise level multiplied by `factor` (every noise intensity and the
-    /// detection floor scale with it; peak density does not).
-    pub fn scaled(&self, factor: f64) -> Self {
-        Self { noise_level_at_reference_mz: self.noise_level_at_reference_mz * factor, ..self.clone() }
+    /// detection floor scale with it) and its peak density by `factor^density_exponent`.
+    pub fn raised(&self, factor: f64, density_exponent: f64) -> Self {
+        Self {
+            noise_level_at_reference_mz: self.noise_level_at_reference_mz * factor,
+            density_scale: self.density_scale * Self::density_factor(factor, density_exponent),
+            ..self.clone()
+        }
+    }
+
+    /// [`Self::raised`] by the factor `relative` asks for given the scan's reference intensity.
+    pub fn raised_for(&self, relative: &SimRelativeFloor, reference: f64) -> Self {
+        self.raised(self.relative_floor_factor(relative.fraction, reference), relative.density_exponent)
+    }
+
+    /// How much a level raised by `factor` multiplies the noise peak density.
+    #[inline]
+    pub fn density_factor(factor: f64, density_exponent: f64) -> f64 {
+        if density_exponent == 0.0 { 1.0 } else { factor.powf(density_exponent) }
     }
 
     /// The factor ≥ 1 that lifts the detection floor at the reference m/z to
-    /// `fraction · reference` (see [`crate::spec::SimRelativeFloor`]); 1 when that is already below the
+    /// `fraction · reference` (see [`SimRelativeFloor`]); 1 when that is already below the
     /// absolute floor.
     pub fn relative_floor_factor(&self, fraction: f64, reference: f64) -> f64 {
         let target = fraction * reference;
@@ -263,6 +297,9 @@ impl NoiseFloorModel {
                     level *= (self.level_dispersion * rng.normal()).exp();
                 }
                 let signal_to_noise = self.sn_threshold + self.sn_mean_excess * rng.exp1();
+                if !self.in_window(mz) {
+                    continue;
+                }
                 into.push(SimulatedPeak {
                     mz,
                     intensity: level * signal_to_noise,

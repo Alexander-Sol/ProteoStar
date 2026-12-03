@@ -93,7 +93,7 @@ impl NoiseConfig {
     fn from_spec(spec: &SimSpec) -> Option<Self> {
         spec.noise.as_ref().map(|n| Self {
             seed: n.seed as u64,
-            floor: NoiseFloorModel::from(&n.floor),
+            floor: NoiseFloorModel::for_spec(&n.floor, &spec.instrument),
             relative_floor: n.floor.relative_floor,
             jitter: PeakJitterModel::from_spec(&n.jitter),
         })
@@ -297,6 +297,13 @@ impl Simulator {
     /// Reduce, then inject noise — in that order, because the noise-free relative floor sits far
     /// above the noise amplitude and would erase any noise added before it.
     fn finish_scan(&self, scan_index: usize, signal: Centroids, floor: ReductionFloor) -> Scan {
+        // The instrument records only its scan window, so signal outside it neither appears nor
+        // counts toward a relative floor's reference.
+        let window = self.spec.instrument.mz_range;
+        let signal = match window {
+            Some(w) => keep(signal, |mz, _| w.contains(mz)),
+            None => signal,
+        };
         let spectrum = match (&self.noise, floor) {
             // Noise switches reduction to the noise model's own detection limit, so signal and
             // noise are thresholded under one rule.
@@ -313,18 +320,23 @@ impl Simulator {
                             .filter(|&(&mz, &y)| !(y < n.floor.detection_floor_at(mz)))
                             .map(|(_, &y)| y)
                             .collect();
-                        n.floor.scaled(n.floor.relative_floor_factor(r.fraction, r.reference_of(&detected)))
+                        n.floor.raised_for(&r, r.reference_of(&detected))
                     }
                     None => n.floor.clone(),
                 };
-                noise::inject_scan(
+                let out = noise::inject_scan(
                     &threshold(signal, |mz| floor.detection_floor_at(mz)),
                     scan_index,
                     n.seed,
                     &floor,
                     n.jitter.as_ref(),
                     &self.centroider.width(),
-                )
+                );
+                // Jitter can carry a peak just across the window's edge.
+                match window {
+                    Some(w) => keep(out, |mz, _| w.contains(mz)),
+                    None => out,
+                }
             }
             (None, ReductionFloor::Flat(floor)) => threshold(signal, |_| floor),
             (None, ReductionFloor::Noise(_)) => unreachable!("a noise floor implies noise"),
@@ -371,11 +383,11 @@ fn signal_models(spec: &SimSpec) -> Vec<ProteoformModel> {
 
 /// Drops every peak below the floor at its m/z.
 fn threshold(c: Centroids, floor_at: impl Fn(f64) -> f64) -> Centroids {
-    let (mz, intensity) = c
-        .mz
-        .into_iter()
-        .zip(c.intensity)
-        .filter(|&(mz, y)| !(y < floor_at(mz)))
-        .unzip();
+    keep(c, |mz, y| !(y < floor_at(mz)))
+}
+
+/// The peaks `(mz, intensity)` for which `pred` holds.
+fn keep(c: Centroids, pred: impl Fn(f64, f64) -> bool) -> Centroids {
+    let (mz, intensity) = c.mz.into_iter().zip(c.intensity).filter(|&(mz, y)| pred(mz, y)).unzip();
     Centroids { mz, intensity }
 }

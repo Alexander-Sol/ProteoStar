@@ -46,7 +46,12 @@ fn matches_the_full_pipeline_on_a_fitted_spec() {
     no_jitter.noise.as_mut().unwrap().jitter.enabled = false;
     let mut tic_floor = no_jitter.clone();
     tic_floor.noise.as_mut().unwrap().floor.relative_floor =
-        Some(SimRelativeFloor { reference: SimFloorReference::Tic, fraction: 1e-4 });
+        Some(SimRelativeFloor { reference: SimFloorReference::Tic, fraction: 1e-4, density_exponent: 0.0 });
+    // The workbench's defaults on a run's scan window: density follows the raised level.
+    let mut windowed = tic_floor.clone();
+    windowed.instrument.mz_range = Some(SimMzRange { min: 600.0, max: 2000.0 });
+    windowed.noise.as_mut().unwrap().floor.relative_floor =
+        Some(SimRelativeFloor { reference: SimFloorReference::Tic, fraction: 5e-5, density_exponent: -0.17 });
 
     for (name, spec, tolerance) in [
         // The scan's noise level follows its signal, so the overlap the model misses in a crowded
@@ -54,6 +59,7 @@ fn matches_the_full_pipeline_on_a_fitted_spec() {
         // within -5.9%. (A base-peak reference is not checked: where co-eluting proteoforms stack
         // into one centroid the model's isolated-proteoform base peak is far too low; see tic.rs.)
         ("relative floor, TIC", &tic_floor, 0.07),
+        ("scan window + density exponent", &windowed, 0.07),
         // Measured within ±2.3% on every scan. Without jitter the only approximations are overlap
         // between proteoforms (in a crowded scan neighbours' tails lift each other's maxima, which
         // the model does not count) and, without noise, the floor's brightest centroid.
@@ -94,8 +100,12 @@ fn an_edit_costs_little_and_matches_a_fresh_build() {
         ("noise level", Box::new(|s| s.noise.as_mut().unwrap().floor.noise_level_at_reference_mz *= 2.0)),
         ("relative floor", Box::new(|s| {
             s.noise.as_mut().unwrap().floor.relative_floor =
-                Some(SimRelativeFloor { reference: SimFloorReference::Tic, fraction: 1e-4 })
+                Some(SimRelativeFloor { reference: SimFloorReference::Tic, fraction: 1e-4, density_exponent: 0.0 })
         })),
+        ("density exponent", Box::new(|s| {
+            s.noise.as_mut().unwrap().floor.relative_floor.as_mut().unwrap().density_exponent = -0.17
+        })),
+        ("scan window", Box::new(|s| s.instrument.mz_range = Some(SimMzRange { min: 600.0, max: 2000.0 }))),
         ("noise off", Box::new(|s| s.noise = None)),
         ("peak width", Box::new(|s| s.peak_width_model = SimPeakWidthModel::Orbitrap { k: 2e-7 })),
     ];

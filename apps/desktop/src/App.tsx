@@ -1742,6 +1742,11 @@ export function App() {
             runScanTimes={
               scanSummaries.length > 1 ? scanSummaries.map((s) => s.retentionTime) : null
             }
+            runMzRange={
+              metadata?.mzRange
+                ? { min: Math.floor(metadata.mzRange.min), max: Math.ceil(metadata.mzRange.max) }
+                : null
+            }
             runName={metadata?.fileName ?? null}
             onLoad={() => void handleLoadSimSpec()}
             onSave={() => void handleSaveSimSpec()}

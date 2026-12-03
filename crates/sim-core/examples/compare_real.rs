@@ -2,14 +2,14 @@
 //! (base peak / weakest peak) and the distribution of intensities relative to each scan's base
 //! peak.
 //!
-//! `cargo run -p sim-core --release --example compare_real -- <real.mzML> <spec.simspec.json> [basePeak|tic <fraction>]`
+//! `cargo run -p sim-core --release --example compare_real -- <real.mzML> <spec.simspec.json> [ref=tic frac=5e-5 exp=-0.17 window=auto]`
 //!
-//! The optional reference + fraction override the spec's `noise.floor.relativeFloor` (fraction 0
-//! = off).
+//! Optional overrides: `ref`/`frac`/`exp` set `noise.floor.relativeFloor` (frac=0 = off);
+//! `window=auto` sets `instrument.mzRange` to the real run's m/z extent, `window=off` clears it.
 
 use flashlfq_core::peak_indexing::read_ms1_scans;
 use flashlfq_core::peak_indexing::Scan;
-use sim_core::spec::{SimFloorReference, SimRelativeFloor, SimSpec};
+use sim_core::spec::{SimFloorReference, SimMzRange, SimRelativeFloor, SimSpec};
 use sim_core::Simulator;
 
 fn quantile(sorted: &[f64], q: f64) -> f64 {
@@ -99,18 +99,34 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let real_path = &args[0];
     let mut spec = SimSpec::read(&args[1]).expect("read spec");
-    if let (Some(reference), Some(fraction)) = (args.get(2), args.get(3)) {
-        let reference = match reference.as_str() {
+    let real: Vec<Scan> = read_ms1_scans(real_path.as_str()).expect("read mzML");
+
+    // Overrides, as key=value: ref=tic|basePeak frac=<f> exp=<densityExponent> window=auto|off
+    let opt = |key: &str| {
+        args.iter().skip(2).find_map(|a| a.strip_prefix(&format!("{key}=")).map(str::to_owned))
+    };
+    if let Some(fraction) = opt("frac") {
+        let reference = match opt("ref").as_deref().unwrap_or("tic") {
             "basePeak" => SimFloorReference::BasePeak,
             "tic" => SimFloorReference::Tic,
-            other => panic!("reference must be basePeak or tic, not {other}"),
+            other => panic!("ref must be basePeak or tic, not {other}"),
         };
-        let fraction: f64 = fraction.parse().expect("fraction");
+        let fraction: f64 = fraction.parse().expect("frac");
+        let density_exponent: f64 = opt("exp").map_or(0.0, |e| e.parse().expect("exp"));
         spec.noise.as_mut().expect("spec has noise").floor.relative_floor =
-            (fraction > 0.0).then_some(SimRelativeFloor { reference, fraction });
+            (fraction > 0.0).then_some(SimRelativeFloor { reference, fraction, density_exponent });
     }
-
-    let real: Vec<Scan> = read_ms1_scans(real_path.as_str()).expect("read mzML");
+    match opt("window").as_deref() {
+        // The real run's observed m/z extent, rounded outward, as the workbench sets it.
+        Some("auto") => {
+            let lo = real.iter().filter_map(|s| s.mz.first()).copied().fold(f64::INFINITY, f64::min);
+            let hi = real.iter().filter_map(|s| s.mz.last()).copied().fold(0.0, f64::max);
+            spec.instrument.mz_range = Some(SimMzRange { min: lo.floor(), max: hi.ceil() });
+        }
+        Some("off") => spec.instrument.mz_range = None,
+        _ => {}
+    }
+    println!("mzRange = {:?}", spec.instrument.mz_range);
     let sim = Simulator::new(&spec).expect("simulator").simulate_run();
     assert_eq!(real.len(), sim.len(), "spec scan times should be the real run's MS1 scans");
 
@@ -153,6 +169,35 @@ fn main() {
 
     let cos: Vec<f64> = real.iter().zip(&sim).map(|(a, b)| binned_cosine(a, b)).collect();
     println!("median binned cosine (sqrt I, 0.02 Th): {:.3}", median(&cos));
+
+    // Where the peaks are: median per scan in 100-Th bins, and how many simulated peaks are
+    // signal (the run simulated with the noise floor's density set to 0).
+    let mut signal_only = spec.clone();
+    if let Some(n) = signal_only.noise.as_mut() {
+        n.floor.density_scale = 0.0;
+    }
+    let sig = Simulator::new(&signal_only).expect("simulator").simulate_run();
+    let per_bin = |scans: &[Scan], lo: f64| -> f64 {
+        let v: Vec<f64> = scans
+            .iter()
+            .map(|s| s.mz.iter().filter(|&&m| m >= lo && m < lo + 100.0).count() as f64)
+            .collect();
+        median(&v)
+    };
+    println!("median peaks/scan per 100 Th:   real      sim  sim-signal");
+    for b in 3..21 {
+        let lo = 100.0 * b as f64;
+        let (r, s, g) = (per_bin(&real, lo), per_bin(&sim, lo), per_bin(&sig, lo));
+        if r + s > 0.0 {
+            println!("  {:>5.0}-{:<5.0}              {:>6.0} {:>8.0} {:>8.0}", lo, lo + 100.0, r, s, g);
+        }
+    }
+    println!(
+        "  total                      {:>6.0} {:>8.0} {:>8.0}",
+        median(&rs.peaks),
+        median(&ss.peaks),
+        median(&sig.iter().map(|s| s.mz.len() as f64).collect::<Vec<_>>())
+    );
 
     println!("per scan: rt  real_peaks sim_peaks  real_range sim_range");
     for (i, (a, b)) in real.iter().zip(&sim).enumerate().step_by(4) {

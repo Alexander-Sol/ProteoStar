@@ -30,7 +30,7 @@ use serde::Serialize;
 use crate::centroider::{Centroids, Parallelism, ProfileCentroider};
 use crate::model::{EmgProfile, PeakWidthModel, ProteoformModel};
 use crate::noise::{relative_noise_level_at, stream_for_scan, NoiseFloorModel, NOISE_STREAM};
-use crate::spec::{SimFloorReference, SimNoise, SimReduction, SimSpec};
+use crate::spec::{SimFloorReference, SimMzRange, SimNoise, SimReduction, SimSpec};
 use crate::{signal_models, SimError};
 
 /// A selected proteoform's XIC covers its centroids at least this fraction of its tallest: the
@@ -154,6 +154,7 @@ struct Layout {
     max_charge: i32,
     width: PeakWidthModel,
     shape: FloorShape,
+    mz_window: Option<SimMzRange>,
 }
 
 /// A spec's TIC, kept current across edits by [`Self::update`], which redoes only the proteoforms
@@ -191,7 +192,7 @@ impl TicModel {
             if layout == self.layout { &self.species } else { &[] },
             if times_kept { &self.species } else { &[] },
         )?;
-        if !times_kept || spec.noise != self.spec.noise {
+        if !times_kept || spec.noise != self.spec.noise || spec.instrument.mz_range != self.spec.instrument.mz_range {
             self.noise_tic = noise_tic(spec);
         }
         self.species = species;
@@ -212,8 +213,17 @@ impl TicModel {
                 *total += s.envelope.survival.intensity(w, scale);
             }
         }
-        // A raised noise level scales every noise peak of the scan by the same factor.
-        let noise = self.noise_tic.iter().zip(&factors).map(|(t, f)| t * f).collect();
+        // A raised noise level scales every noise peak of the scan by the same factor: exact.
+        // A density exponent changes how many peaks are drawn, and so the draws themselves; the
+        // expected share scales by the density factor, which this applies (off by the Poisson
+        // scatter of the count, ~1% at 10k peaks).
+        let exponent = self.spec.noise.as_ref().and_then(|n| n.floor.relative_floor).map_or(0.0, |r| r.density_exponent);
+        let noise = self
+            .noise_tic
+            .iter()
+            .zip(&factors)
+            .map(|(t, &f)| t * f * NoiseFloorModel::density_factor(f, exponent))
+            .collect();
 
         // Background species follow the proteoforms in `species`; only a proteoform is selectable.
         let selected = selected.filter(|&i| i < self.spec.proteoforms.len()).map(|i| {
@@ -244,7 +254,11 @@ impl TicModel {
             .spec
             .noise
             .as_ref()
-            .and_then(|nz| nz.floor.relative_floor.map(|r| (NoiseFloorModel::from(&nz.floor), r)))
+            .and_then(|nz| {
+                nz.floor
+                    .relative_floor
+                    .map(|r| (NoiseFloorModel::for_spec(&nz.floor, &self.spec.instrument), r))
+            })
         else {
             return vec![1.0; n];
         };
@@ -264,7 +278,7 @@ impl TicModel {
     /// The `scale` of the floor's `scale · shape`.
     fn floor_scale(&self) -> f64 {
         match &self.spec.noise {
-            Some(n) => NoiseFloorModel::from(&n.floor).detection_floor_scale(),
+            Some(n) => NoiseFloorModel::for_spec(&n.floor, &self.spec.instrument).detection_floor_scale(),
             None => {
                 let r: SimReduction = self.spec.reduction.unwrap_or_default();
                 let brightest = self
@@ -284,6 +298,7 @@ fn layout_of(spec: &SimSpec) -> Layout {
         max_charge: spec.charge_range.max,
         width: PeakWidthModel::from(spec.peak_width_model),
         shape: if spec.noise.is_some() { FloorShape::NoiseLevel } else { FloorShape::Flat },
+        mz_window: spec.instrument.mz_range,
     }
 }
 
@@ -334,9 +349,19 @@ fn build_envelope(model: &ProteoformModel, layout: &Layout) -> Result<Envelope, 
     let alone = ProteoformModel { abundance: 1.0 / peak, rt: unit_rt, ..model.clone() };
     let centroider =
         ProfileCentroider::new(vec![alone], layout.min_charge, layout.max_charge, layout.width)?;
-    let unit = centroider.centroid(0.0, Parallelism::Serial);
+    let all = centroider.centroid(0.0, Parallelism::Serial);
+    // Without noise the full pipeline takes its floor from the brightest centroid anywhere, in
+    // the scan window or not; everything else sees only the window.
+    let tallest = all.intensity.iter().copied().fold(0.0f64, f64::max);
+    let unit = match layout.mz_window {
+        Some(w) => {
+            let (mz, intensity) =
+                all.mz.into_iter().zip(all.intensity).filter(|&(mz, _)| w.contains(mz)).unzip();
+            Centroids { mz, intensity }
+        }
+        None => all,
+    };
     let survival = Survival::new(&unit, layout.shape, |_| true);
-    let tallest = unit.intensity.iter().copied().fold(0.0f64, f64::max);
     Ok(Envelope { unit, survival, tallest })
 }
 
@@ -346,7 +371,7 @@ fn noise_tic(spec: &SimSpec) -> Vec<f64> {
     match &spec.noise {
         None => vec![0.0; n],
         Some(SimNoise { seed, floor, .. }) => {
-            let model = NoiseFloorModel::from(floor);
+            let model = NoiseFloorModel::for_spec(floor, &spec.instrument);
             let seed = *seed as u64;
             (0..n)
                 .into_par_iter()

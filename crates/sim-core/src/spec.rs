@@ -63,11 +63,28 @@ pub struct SimInstrument {
     pub polarity: String,
     pub analyzer: String,
     pub ms_level: i32,
+    /// The scan window, Th: no peak, signal or noise, is reported outside it (a real Orbitrap
+    /// MS1 records only its scan range). `None` (older specs) = unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mz_range: Option<SimMzRange>,
 }
 
 impl Default for SimInstrument {
     fn default() -> Self {
-        Self { polarity: "Positive".into(), analyzer: "Orbitrap".into(), ms_level: 1 }
+        Self { polarity: "Positive".into(), analyzer: "Orbitrap".into(), ms_level: 1, mz_range: None }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SimMzRange {
+    pub min: f64,
+    pub max: f64,
+}
+
+impl SimMzRange {
+    #[inline]
+    pub fn contains(&self, mz: f64) -> bool {
+        mz >= self.min && mz <= self.max
     }
 }
 
@@ -141,6 +158,15 @@ pub struct SimNoiseFloor {
 pub struct SimRelativeFloor {
     pub reference: SimFloorReference,
     pub fraction: f64,
+    /// A scan whose noise level is raised by factor `f` draws `f^densityExponent` times the
+    /// noise peaks. Within Jurkat fraction 7 at 40–50 min, busier scans hold fewer noise peaks:
+    /// density goes as noise level^−0.17 (r −0.92). 0 (absent) = density independent of level.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub density_exponent: f64,
+}
+
+fn is_zero(x: &f64) -> bool {
+    *x == 0.0
 }
 
 /// What a relative floor is a fraction of: the scan's signal before noise is added.
@@ -299,6 +325,12 @@ impl SimSpec {
             _ => {}
         }
 
+        if let Some(SimMzRange { min, max }) = self.instrument.mz_range {
+            if !(min >= 0.0 && max > min && max.is_finite()) {
+                return invalid(format!("m/z range must satisfy 0 <= min < max; got [{min}, {max}]"));
+            }
+        }
+
         if self.scan_times.iter().any(|t| !t.is_finite()) {
             return invalid("scan times must be finite".into());
         }
@@ -329,6 +361,9 @@ impl SimSpec {
             if let Some(r) = f.relative_floor {
                 if !(r.fraction >= 0.0 && r.fraction < 1.0) {
                     return invalid("relative floor fraction must be in [0, 1)".into());
+                }
+                if !(r.density_exponent.abs() <= 2.0) {
+                    return invalid("relative floor density exponent must be in [-2, 2]".into());
                 }
             }
             let sn = f.signal_to_noise;

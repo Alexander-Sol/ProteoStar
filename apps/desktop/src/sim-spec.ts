@@ -40,6 +40,8 @@ export interface SimInstrument {
   polarity: string;
   analyzer: string;
   msLevel: number;
+  /** The scan window, Th: no peak is reported outside it. Absent = unlimited. */
+  mzRange?: { min: number; max: number };
 }
 
 export interface SimChargeRange {
@@ -80,10 +82,22 @@ export interface SimNoiseFloor {
 export interface SimRelativeFloor {
   reference: "tic" | "basePeak";
   fraction: number;
+  /** A scan whose noise level is raised by f draws f^densityExponent × the noise peaks. */
+  densityExponent?: number;
 }
 
-/** The fit to Jurkat fraction 7 (40-50 min): floor at 5e-5 of each scan's simulated signal. */
-export const DEFAULT_RELATIVE_FLOOR: SimRelativeFloor = { reference: "tic", fraction: 5e-5 };
+/**
+ * The fit to Jurkat fraction 7 (40-50 min, with the run's scan window): floor at 7e-5 of each
+ * scan's simulated signal, noise density ∝ raised level^-0.17.
+ */
+export const DEFAULT_RELATIVE_FLOOR: SimRelativeFloor = {
+  reference: "tic",
+  fraction: 7e-5,
+  densityExponent: -0.17
+};
+
+/** A typical top-down Orbitrap MS1 scan range, when no run gives one. */
+export const DEFAULT_SCAN_WINDOW = { min: 600, max: 2000 };
 
 /** S/N = threshold + Exp(meanExcess). */
 export interface SimSignalToNoise {

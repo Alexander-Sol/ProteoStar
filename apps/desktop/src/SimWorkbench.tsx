@@ -15,6 +15,7 @@ import type { CSSProperties, ReactNode } from "react";
 import type { DatasetProvider, Spectrum, TicPoint } from "./contract";
 import {
   DEFAULT_RELATIVE_FLOOR,
+  DEFAULT_SCAN_WINDOW,
   SIM_SCHEMA_VERSION,
   orbitrapNoiseDefaults,
   type SimNoise,
@@ -44,7 +45,9 @@ export interface CommittedSim {
 }
 
 /** A starting spec: the run's own scan times if given, else a blank gradient; one proteoform. */
-export function newSimSpec(opts: { scanTimes?: readonly number[]; sourceFile?: string } = {}): SimSpec {
+export function newSimSpec(
+  opts: { scanTimes?: readonly number[]; sourceFile?: string; mzRange?: { min: number; max: number } } = {}
+): SimSpec {
   const scanTimes =
     opts.scanTimes && opts.scanTimes.length > 1
       ? [...opts.scanTimes]
@@ -57,7 +60,13 @@ export function newSimSpec(opts: { scanTimes?: readonly number[]; sourceFile?: s
     schemaVersion: SIM_SCHEMA_VERSION,
     generator: { tool: "ProteoStar workbench" },
     sourceRun: opts.sourceFile ? { fileName: opts.sourceFile } : undefined,
-    instrument: { polarity: "Positive", analyzer: "Orbitrap", msLevel: 1 },
+    instrument: {
+      polarity: "Positive",
+      analyzer: "Orbitrap",
+      msLevel: 1,
+      // A run's window; a blank run takes the typical top-down range.
+      mzRange: { ...(opts.mzRange ?? DEFAULT_SCAN_WINDOW) }
+    },
     chargeRange: { min: 3, max: 50 },
     peakWidthModel: { kind: "Orbitrap", k: 1.2e-7 },
     scanTimes,
@@ -370,6 +379,7 @@ export function useSimWorkbench(): SimWorkbench {
 export function SimPanel({
   wb,
   runScanTimes,
+  runMzRange = null,
   runName,
   onLoad,
   onSave,
@@ -379,6 +389,8 @@ export function SimPanel({
   wb: SimWorkbench;
   /** The open real run's MS1 scan times, to seed a spec that aligns scan for scan. */
   runScanTimes: readonly number[] | null;
+  /** The open real run's scan window (its peaks' m/z extent, rounded outward). */
+  runMzRange?: { min: number; max: number } | null;
   runName: string | null;
   onLoad: () => void;
   onSave: () => void;
@@ -450,9 +462,15 @@ export function SimPanel({
           {runScanTimes && runScanTimes.length > 1 ? (
             <SmallButton
               onClick={() =>
-                void wb.start(newSimSpec({ scanTimes: runScanTimes, sourceFile: runName ?? undefined }))
+                void wb.start(
+                  newSimSpec({
+                    scanTimes: runScanTimes,
+                    sourceFile: runName ?? undefined,
+                    mzRange: runMzRange ?? undefined
+                  })
+                )
               }
-              title="A new spec on this run's MS1 scan times, so scans align one to one"
+              title="A new spec on this run's MS1 scan times (so scans align one to one) and scan window"
             >
               New from run
             </SmallButton>
@@ -644,6 +662,48 @@ export function SimPanel({
               )}
               <details style={advancedStyle}>
                 <summary style={advancedSummaryStyle}>Advanced options</summary>
+                <label style={{ ...checkLabelStyle, marginTop: 4 }} title="Report no peak outside the instrument's scan range">
+                  <input
+                    type="checkbox"
+                    checked={spec.instrument.mzRange !== undefined}
+                    onChange={(e) =>
+                      wb.update((s) => ({
+                        ...s,
+                        instrument: {
+                          ...s.instrument,
+                          mzRange: e.target.checked ? { ...(runMzRange ?? DEFAULT_SCAN_WINDOW) } : undefined
+                        }
+                      }))
+                    }
+                  />
+                  Scan window
+                </label>
+                {spec.instrument.mzRange ? (
+                  <div style={pairStyle}>
+                    <NumberField
+                      label="m/z min"
+                      value={spec.instrument.mzRange.min}
+                      decimals={0}
+                      onChange={(min) =>
+                        wb.update((s) => ({
+                          ...s,
+                          instrument: { ...s.instrument, mzRange: { ...s.instrument.mzRange!, min } }
+                        }))
+                      }
+                    />
+                    <NumberField
+                      label="m/z max"
+                      value={spec.instrument.mzRange.max}
+                      decimals={0}
+                      onChange={(max) =>
+                        wb.update((s) => ({
+                          ...s,
+                          instrument: { ...s.instrument, mzRange: { ...s.instrument.mzRange!, max } }
+                        }))
+                      }
+                    />
+                  </div>
+                ) : null}
                 <div style={pairStyle}>
                   <NumberField
                     label="Charge min"
@@ -855,7 +915,11 @@ function NoiseEditor({
                 floor((f) => ({
                   ...f,
                   // Each reference has its own scale: keep the fraction sensible on a switch.
-                  relativeFloor: { reference, fraction: reference === "tic" ? 5e-5 : 0.02 }
+                  relativeFloor: {
+                    ...(f.relativeFloor ?? DEFAULT_RELATIVE_FLOOR),
+                    reference,
+                    fraction: reference === "tic" ? DEFAULT_RELATIVE_FLOOR.fraction : 0.02
+                  }
                 }));
               }}
             >
@@ -871,6 +935,16 @@ function NoiseEditor({
             slider={{ min: 1e-6, max: 0.1, log: true }}
             onChange={(fraction) =>
               floor((f) => ({ ...f, relativeFloor: { ...(f.relativeFloor ?? rel), fraction } }))
+            }
+          />
+          <NumberField
+            label="Density exponent"
+            hint="noise peaks × (raised level)^this"
+            value={rel.densityExponent ?? 0}
+            step={0.01}
+            slider={{ min: -1, max: 1 }}
+            onChange={(densityExponent) =>
+              floor((f) => ({ ...f, relativeFloor: { ...(f.relativeFloor ?? rel), densityExponent } }))
             }
           />
         </>

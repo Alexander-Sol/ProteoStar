@@ -117,9 +117,22 @@ summed, or its brightest centroid) exceeds the absolute detection floor at the r
 that scan's noise level is raised to meet it. The noise peaks and the signal cut-off rise
 together. This models AGC: in Jurkat fraction 7 the per-scan noise level goes as 1/injection time
 (slope −0.97, r −1.00) and sits at ~2.7e-5 of the real TIC. Absent means off, so older specs
-simulate unchanged. The C# `SimulationSpec` does not have it yet; a C# reader ignores it. The
-workbench's Orbitrap defaults turn it on at `tic` 5e-5. Measure fits with
-`cargo run -p sim-core --release --example compare_real -- <real.mzML> <spec> tic 5e-5`.
+simulate unchanged. The C# `SimulationSpec` does not have it yet; a C# reader ignores it.
+
+`relativeFloor.densityExponent` (optional, default 0): a scan whose noise level is raised by
+factor `f` draws `f^densityExponent` × the noise peaks. In Jurkat fraction 7 (40–50 min), noise
+density goes as level^−0.17 (r −0.92), which accounts for the real scan-to-scan spread in peak
+count.
+
+**Rust-only optional field: `instrument.mzRange`** `{ "min": 600, "max": 2000 }`: the scan window;
+no peak, signal or noise, is reported outside it, and out-of-window signal does not count toward
+the relative floor's TIC. Absent = unlimited.
+
+The workbench's defaults: relative floor `tic` 7e-5 with `densityExponent` −0.17, and "New from
+run" takes the run's m/z extent (rounded outward) as the window. On the 40–50 min slice that gives
+14.3k peaks/scan vs 12.7k real (17.8k before), a per-scan peak-count SD of 0.09 decades (real 0.08)
+and KS 0.046 on log10(I/base). Measure fits with
+`cargo run -p sim-core --release --example compare_real -- <real.mzML> <spec> frac=7e-5 exp=-0.17 window=auto`.
 
 ## 3. Field → C# source mapping, and the two gaps
 
